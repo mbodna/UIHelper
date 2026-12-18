@@ -295,7 +295,31 @@ local function Build()
     end)
     f.targets = ct
 
-    y = y - 30
+    y = y - 26
+    local np = Check(f, "Extend enemy nameplate range", 24, y)
+    np:SetScript("OnClick", function(self)
+        UIH.NameplateRangeSet(self:GetChecked() and true or false)
+    end)
+    f.nameplate = np
+
+    y = y - 40
+    local ns = CreateFrame("Slider", "UIHelperNameplateSlider", f, "OptionsSliderTemplate")
+    ns:SetPoint("TOPLEFT", 24, y)
+    ns:SetWidth(290)
+    ns:SetMinMaxValues(UIH.NAMEPLATE_MIN, UIH.NAMEPLATE_MAX)
+    ns:SetValueStep(5)
+    if ns.SetObeyStepOnDrag then ns:SetObeyStepOnDrag(true) end
+    _G[ns:GetName() .. "Low"]:SetText(UIH.NAMEPLATE_MIN)
+    _G[ns:GetName() .. "High"]:SetText(UIH.NAMEPLATE_MAX)
+    ns:SetScript("OnValueChanged", function(self, v)
+        v = floor(v / 5 + 0.5) * 5
+        _G[self:GetName() .. "Text"]:SetText(format("%d yards", v))
+        if self.syncing then return end
+        UIH.NameplateRangeSet(nil, v)
+    end)
+    f.nameplateRange = ns
+
+    y = y - 22
     Header(f, "Ping sound", 24, y)
     local sdd = MakeDropdown(f, 98, y + 4, 220,
         function() return UIH.pingSounds end,
@@ -347,6 +371,11 @@ local function Build()
         self.ping:SetChecked(UIH.pingDB and UIH.pingDB.enabled)
         self.minimap:SetChecked(not UIHelperDB.minimap.hide)
         self.targets:SetChecked(UIH.targetsDB and UIH.targetsDB.shown)
+        local npdb = UIH.nameplateDB or {}
+        self.nameplate:SetChecked(npdb.enabled)
+        self.nameplateRange.syncing = true
+        self.nameplateRange:SetValue(npdb.distance or 60)
+        self.nameplateRange.syncing = nil
         self.soundName:SetText(UIH.pingSounds[UIH.pingDB.sound].name)
         self.volume:SetValue(UIH.pingDB.volume)
     end)
