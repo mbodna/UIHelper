@@ -1,12 +1,12 @@
 -- Shows a live list of the enemies currently engaged with you or your group, each
 -- with its health bar and your threat percentage, in a small movable window. Built from unit scans (target, focus, mouseover,
 -- nameplates, boss and group targets) rather than the combat log, because
--- combat log and unit data can be secret values in combat.
+-- combat log and unit data can be secret values in combat. Rows are click-to-target\n-- through secure overlay buttons (see the notes above Bind).
 local ADDON, UIH = ...
 
 local db
 local list = {}
-local frame, rows
+local frame, rows, pendingBuild
 local MAXROWS = 10
 local ROW = 20
 
@@ -34,9 +34,56 @@ local function Threat(unit)
     return Safe(pct)
 end
 
+-- Click-to-target. Each row slot owns one SecureActionButtonTemplate overlay.
+-- What can change in combat: unprotected frames (rows, text, bars, covers) can be
+-- shown/hidden/recoloured freely. What CANNOT: creating secure buttons, setting
+-- their attributes, or Show/Hide/SetPoint on them. So buttons are created once out
+-- of combat, never hidden, and bound (attributes) only out of combat. A slot's
+-- bound GUID is remembered; in combat an unprotected "cover" frame sits above the
+-- button and swallows clicks whenever the slot does not show the entry it is bound
+-- to, so a click can never target a stale/wrong enemy.
+local function Bind(slot, e)
+    local token = e and e.unit
+    local stable = token and (token == "focus" or token:match("^nameplate%d+$") or token:match("^boss%d+$"))
+    local b = slot.btn
+    if not e then
+        b:SetAttribute("type1", nil)
+        b:SetAttribute("unit", nil)
+        b:SetAttribute("macrotext1", nil)
+    elseif stable then
+        b:SetAttribute("type1", "target")
+        b:SetAttribute("unit", token)
+        b:SetAttribute("macrotext1", nil)
+    else
+        -- target/mouseover/group-target tokens are not valid at click time; use the name.
+        b:SetAttribute("type1", "macro")
+        b:SetAttribute("unit", nil)
+        b:SetAttribute("macrotext1", "/targetexact " .. e.name)
+    end
+    slot.guid = e and e.guid or nil
+end
+
 local function Refresh()
     if not frame or not frame:IsShown() then return end
-    frame.title:SetText(format("Combat targets (%d)", #list))
+    local combat = InCombatLockdown()
+    if combat then
+        -- Keep entries in the slot whose button is bound to them (sticky slots).
+        local placed, byGuid = {}, {}
+        for _, e in ipairs(list) do byGuid[e.guid] = e end
+        for i = 1, MAXROWS do
+            local g = rows[i].guid
+            if g and byGuid[g] then placed[i] = byGuid[g]; byGuid[g] = nil end
+        end
+        local extra = {}
+        for _, e in ipairs(list) do if byGuid[e.guid] then extra[#extra + 1] = e end end
+        local n = 0
+        for i = 1, MAXROWS do
+            if not placed[i] and extra[n + 1] then n = n + 1; placed[i] = extra[n] end
+        end
+        for i = 1, MAXROWS do list[i] = placed[i] end
+    else
+        for i = 1, MAXROWS do Bind(rows[i], list[i]) end
+    end    frame.title:SetText(format("Combat targets (%d)", frame.count or 0))
     for i = 1, MAXROWS do
         local e = list[i]
         local r = rows[i]
@@ -59,8 +106,9 @@ local function Refresh()
         else
             r:Hide()
         end
+        r.cover:SetShown(not (e and r.guid == e.guid))
     end
-    frame:SetHeight(36 + math.max(1, math.min(#list, MAXROWS)) * ROW)
+    frame:SetHeight(36 + MAXROWS * ROW)
     frame.empty:SetShown(#list == 0)
 end
 
@@ -76,7 +124,7 @@ local function Scan()
         if type(name) ~= "string" then return end
         seen[guid] = true
         list[#list + 1] = {
-            unit = unit, name = name,
+            unit = unit, name = name, guid = guid,
             mark = Safe(GetRaidTargetIndex(unit)), threat = Threat(unit),
         }
     end
@@ -96,11 +144,13 @@ local function Scan()
     if prefix then
         for i = 1, n do Add(prefix .. i .. "target") end
     end
+    if frame then frame.count = #list end
     Refresh()
 end
 
 function UIH.CombatTargetsClear()
     wipe(list)
+    if frame then frame.count = 0 end
     Refresh()
 end
 
@@ -155,8 +205,28 @@ local function Build()
         r.name:SetJustifyH("LEFT")
         r.threat = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.threat:SetPoint("RIGHT", -4, 0)
-        rows[i] = r
-    end
+        -- Secure overlay: created once (out of combat only), never shown/hidden.
+        local b = CreateFrame("Button", nil, f, "SecureActionButtonTemplate")
+        b:SetPoint("TOPLEFT", r, "TOPLEFT")
+        b:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT")
+        b:SetFrameLevel(f:GetFrameLevel() + 10)
+        b:EnableMouse(true)
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:RegisterForDrag("LeftButton")
+        b:SetScript("OnDragStart", function() f:StartMoving() end)
+        b:SetScript("OnDragStop", function() f:GetScript("OnDragStop")(f) end)
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints()
+        hl:SetColorTexture(1, 1, 1, 0.15)
+        r.btn = b
+        -- Unprotected click blocker, toggled freely in combat.
+        local c = CreateFrame("Frame", nil, f)
+        c:SetPoint("TOPLEFT", r, "TOPLEFT")
+        c:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT")
+        c:SetFrameLevel(f:GetFrameLevel() + 20)
+        c:EnableMouse(true)
+        r.cover = c
+        rows[i] = r    end
     return f
 end
 
@@ -164,7 +234,14 @@ function UIH.CombatTargetsShow(show)
     if not db then return end
     if show == nil then show = not db.shown end
     db.shown = show and true or false
-    frame = frame or Build()
+    if not frame then
+        if InCombatLockdown() then
+            pendingBuild = show
+            print("|cffffd100UIHelper:|r combat target list will open when combat ends")
+            return
+        end
+        frame = Build()
+    end
     frame:SetShown(db.shown)
     if db.shown then Scan() end
     local s = _G.UIHelperSettings
@@ -207,6 +284,7 @@ f:SetScript("OnEvent", function(self, event, arg1)
         end
         if db.shown then UIH.CombatTargetsShow(true) end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        if pendingBuild and db then pendingBuild = nil; UIH.CombatTargetsShow(true) end
         UIH.CombatTargetsClear()
     else
         Scan()
