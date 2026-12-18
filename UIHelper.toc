@@ -1,0 +1,19 @@
+## Interface: 16001, 120000, 120001, 120005, 120007, 120100, 120105, 120107, 120200
+## Title: UIHelper
+## Notes: Small UI quality-of-life features: chat tab flashing, whisper ping sound, party markers, per-spec gear loadouts, Auction House tab manager. Works with the stock UI and EllesmereUI.
+## Author: mbodn
+## Version: 1.1.0
+## OptionalDeps: Auctionator, PriceSnipe, OneForAll, Disenchantry, EllesmereUI, EllesmereUIChat
+## SavedVariables: UIHelperDB
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+Core.lua
+ChatTabFlash.lua
+WhisperPing.lua
+Markers.lua
+Settings.lua
+Loadouts.lua
+AHTabs.lua
