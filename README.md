@@ -19,5 +19,6 @@ Copy this folder to `World of Warcraft\_forever_\Interface\AddOns\UIHelper` and 
 ### Combat target list limitations
 
 - Clicking uses secure buttons bound to unit tokens (target, focus, nameplates, boss, group members' targets), so targeting works in combat. Enemies seen only via the mouseover token are not listed because they cannot be targeted by token.
+- Hostile NPCs that damage (or are damaged by) you, your pet or your group in the combat log are also tracked by GUID until they die or go 20s without activity. If a tracked mob can be resolved to a unit token it shows health, threat and is clickable; otherwise it is listed by name only (no health/threat, not clickable), up to 10 such rows. If the client hides combat log data, this source silently does nothing.
 - Nameplate-based rows need the enemy's nameplate to be visible; an enemy whose nameplate disappears (out of range or camera) drops off the list.
 - If the list is first shown during combat, it appears when combat ends (secure frames cannot be created in combat).

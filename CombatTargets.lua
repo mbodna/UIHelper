@@ -2,6 +2,9 @@
 -- with its health bar and your threat percentage, in a small movable window. Built from unit scans (target, focus, mouseover,
 -- nameplates, boss and group targets) rather than the combat log, because
 -- combat log and unit data can be secret values in combat.
+-- Mobs seen in the combat log hitting (or being hit by) you or your group are also
+-- tracked by GUID. When a GUID resolves to a unit token it gets health, threat and a
+-- click button; otherwise it is listed by name only and is not clickable.
 -- Clicking a row targets it. Each unit token gets its own pre-built secure button
 -- (type=target, unit=<token>) whose attributes are set once out of combat; the
 -- unprotected row frame it is parented to is what moves and shows/hides in combat.
@@ -11,6 +14,9 @@ local db
 local list = {}
 local frame, rows, slots
 local pendingBuild
+local tracked = {}
+local LOGSLOTS = 10
+local TRACK_TIMEOUT = 20
 local MAXROWS = 10
 local ROW = 20
 
@@ -38,6 +44,32 @@ local function Engaged(unit)
     if type(guid) == "string" then return guid end
 end
 
+local function OnCombatLog()
+    pcall(function()
+        local _, sub, _, sg, sn, sf, _, dg, dn, df = CombatLogGetCurrentEventInfo()
+        sub, sg, sn, sf, dg, dn, df = Safe(sub), Safe(sg), Safe(sn), Safe(sf), Safe(dg), Safe(dn), Safe(df)
+        if type(sub) ~= "string" then return end
+        if sub == "UNIT_DIED" or sub == "PARTY_KILL" or sub == "UNIT_DESTROYED" then
+            if type(dg) == "string" then tracked[dg] = nil end
+            return
+        end
+        if not (sub:find("_DAMAGE$") or sub:find("_MISSED$")) then return end
+        local HOSTILE = COMBATLOG_OBJECT_REACTION_HOSTILE or 0x40
+        local NPC = COMBATLOG_OBJECT_TYPE_NPC or 0x800
+        local GROUP = 0x7 -- mine, party, raid affiliations
+        local function touch(g, n, f)
+            if type(g) == "string" and type(n) == "string" and type(f) == "number"
+                and bit.band(f, HOSTILE) ~= 0 and bit.band(f, NPC) ~= 0 then
+                tracked[g] = { name = n, last = GetTime() }
+            end
+        end
+        if type(sf) == "number" and type(df) == "number" then
+            if bit.band(sf, GROUP) ~= 0 then touch(dg, dn, df) end
+            if bit.band(df, GROUP) ~= 0 then touch(sg, sn, sf) end
+        end
+    end)
+end
+
 local function Threat(unit)
     local ok, _, _, pct = pcall(UnitDetailedThreatSituation, "player", unit)
     if not ok then return end
@@ -50,16 +82,21 @@ local function Refresh()
     for _, r in pairs(slots) do r:Hide() end
     for i = 1, min(#list, MAXROWS) do
         local e = list[i]
-        local r = slots[e.unit]
+        local r = slots[e.unit or e.slot]
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -26 - (i - 1) * ROW)
         r:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -26 - (i - 1) * ROW)
         local icon = e.mark and format("|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:12|t", e.mark) or ""
         r.name:SetText(icon .. e.name)
-        pcall(function()
-            r.bar:SetMinMaxValues(0, UnitHealthMax(e.unit))
-            r.bar:SetValue(UnitHealth(e.unit))
-        end)
+        if e.unit then
+            pcall(function()
+                r.bar:SetMinMaxValues(0, UnitHealthMax(e.unit))
+                r.bar:SetValue(UnitHealth(e.unit))
+            end)
+        else
+            r.bar:SetMinMaxValues(0, 1)
+            r.bar:SetValue(1)
+        end
         if e.threat then
             r.threat:SetText(format("%d%%", e.threat))
             local t = min(e.threat, 100) / 100
@@ -89,12 +126,33 @@ local function Scan()
             mark = Safe(GetRaidTargetIndex(unit)), threat = Threat(unit),
         }
     end
+    if next(tracked) then
+        -- drop tracked mobs whose unit is visible but dead or out of combat
+        for _, token in ipairs(TOKENS) do
+            if UnitExists(token) then
+                local ok, g = pcall(UnitGUID, token)
+                g = ok and Safe(g) or nil
+                if type(g) == "string" and tracked[g] and not Engaged(token) then tracked[g] = nil end
+            end
+        end
+    end
     for _, token in ipairs(TOKENS) do Add(token) end
+    local now, k = GetTime(), 0
+    for guid, t in pairs(tracked) do
+        if now - t.last > TRACK_TIMEOUT then
+            tracked[guid] = nil
+        elseif not seen[guid] and k < LOGSLOTS then
+            k = k + 1
+            seen[guid] = true
+            list[#list + 1] = { slot = "log" .. k, name = t.name }
+        end
+    end
     Refresh()
 end
 
 function UIH.CombatTargetsClear()
     wipe(list)
+    wipe(tracked)
     Refresh()
 end
 
@@ -129,7 +187,9 @@ local function Build()
     close:SetPoint("TOPRIGHT", 2, 2)
     close:SetScript("OnClick", function() UIH.CombatTargetsShow(false) end)
     slots = {}
-    for _, token in ipairs(TOKENS) do
+    local keys = { unpack(TOKENS) }
+    for i = 1, LOGSLOTS do keys[#keys + 1] = "log" .. i end
+    for _, token in ipairs(keys) do
         local r = CreateFrame("Frame", nil, f)
         r:SetHeight(ROW - 2)
         r:SetPoint("TOPLEFT", 8, -26)
@@ -150,15 +210,18 @@ local function Build()
         r.name:SetJustifyH("LEFT")
         r.threat = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.threat:SetPoint("RIGHT", -4, 0)
-        r.click = CreateFrame("Button", nil, r, "SecureActionButtonTemplate")
-        r.click:SetAllPoints()
-        r.click:RegisterForClicks("AnyUp")
-        r.click:SetAttribute("type1", "target")
-        r.click:SetAttribute("unit", token)
-        r.click:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
-        r.click:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.15)
+        if not token:find("^log") then
+            r.click = CreateFrame("Button", nil, r, "SecureActionButtonTemplate")
+            r.click:SetAllPoints()
+            r.click:RegisterForClicks("AnyUp")
+            r.click:SetAttribute("type1", "target")
+            r.click:SetAttribute("unit", token)
+            r.click:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
+            r.click:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.15)
+        end
         slots[token] = r
-    end    return f
+    end
+    return f
 end
 
 function UIH.CombatTargetsShow(show)
@@ -206,11 +269,13 @@ f:SetScript("OnEvent", function(self, event, arg1)
             "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
             "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED",
             "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "UNIT_THREAT_LIST_UPDATE",
-            "UNIT_TARGET", "RAID_TARGET_UPDATE",
+            "UNIT_TARGET", "RAID_TARGET_UPDATE", "COMBAT_LOG_EVENT_UNFILTERED",
         }) do
             pcall(self.RegisterEvent, self, e)
         end
         if db.shown then UIH.CombatTargetsShow(true) end
+    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
+        OnCombatLog()
     elseif event == "PLAYER_REGEN_ENABLED" then
         if pendingBuild then
             pendingBuild = nil
