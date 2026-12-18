@@ -5,7 +5,6 @@ World of Warcraft (WoW Forever / Classic-style client) UI quality-of-life addon.
 ## Features
 - Flash inactive chat tabs when a message arrives (10 styles, colour, speed, per-tab selection)
 - Whisper ping sound (selectable sound list and volume)
-- Raid target marker strip on the Raid tab; markers are draggable macros
 - Per-specialization equipment loadouts, equipped when you Activate a spec
 - Auction House tab manager (wraps extra tabs onto a second row)
 - Minimap button
