@@ -15,11 +15,14 @@ SlashCmdList.UIHELPER = function(msg)
         UIH.UpdateMinimapButton()
     elseif cmd == "ping" then
         UIH.PingCommand(rest)
+    elseif cmd == "targets" then
+        UIH.CombatTargetsCommand(rest)
     else
         print("|cffffd100UIHelper:|r")
         print("  /uih - open settings")
         print("  /uih test - test the tab flash")
         print("  /uih ping [on|off|test] - whisper ping sound")
+        print("  /uih targets [show|hide|clear|print] - combat target list")
         print("  /uih minimap - show/hide the minimap button")
     end
 end
