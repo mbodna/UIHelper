@@ -1,12 +1,12 @@
 -- Shows a live list of the enemies currently engaged with you or your group, each
 -- with its health bar and your threat percentage, in a small movable window. Built from unit scans (target, focus, mouseover,
 -- nameplates, boss and group targets) rather than the combat log, because
--- combat log and unit data can be secret values in combat.
+-- combat log and unit data can be secret values in combat. Rows are click-to-target\n-- through secure overlay buttons (see the notes above "plates").
 local ADDON, UIH = ...
 
 local db
 local list = {}
-local frame, rows
+local frame, rows, pendingBuild
 local MAXROWS = 10
 local ROW = 20
 
@@ -34,10 +34,98 @@ local function Threat(unit)
     return Safe(pct)
 end
 
+-- Click-to-target. Each row slot owns one SecureActionButtonTemplate overlay.
+-- Protected attributes cannot change in combat, so we prepare before combat:
+-- `plates` is a continuously maintained map of hostile nameplate unit token ->
+-- GUID (NAME_PLATE_UNIT_ADDED/REMOVED plus a periodic rescan, in and out of
+-- combat). Out of combat, every slot is bound (type1=target, unit=nameplateN) to
+-- one hostile plate token. When combat starts the bindings are frozen. A nameplate
+-- token always points at the same unit while its plate exists, so the bound button
+-- keeps targeting the right enemy; in combat a row is placed in the slot whose
+-- token currently resolves to that enemy's GUID.
+-- Updatable in combat: row/text/bar/cover frames (unprotected), the plates map.
+-- NOT updatable in combat: creating buttons, button attributes, button Show/Hide/
+-- SetPoint. Buttons are created once, never hidden. An unprotected cover frame
+-- above the button blocks clicks on any row that is not backed by its slot token.
+local plates = {}
+
+local function PlateGuid(token)
+    if not token then return end
+    return plates[token]
+end
+
+local function ScanPlates()
+    for i = 1, 40 do
+        local token = "nameplate" .. i
+        local guid
+        if UnitExists(token) then
+            local ok, hostile = pcall(UnitCanAttack, "player", token)
+            if ok and Safe(hostile) then
+                local ok2, g = pcall(UnitGUID, token)
+                g = ok2 and Safe(g) or nil
+                if type(g) == "string" then guid = g end
+            end
+        end
+        plates[token] = guid
+    end
+end
+
+-- Out of combat only: keep each slot on a hostile plate token that still exists and
+-- give free slots the remaining hostile plate tokens.
+local function BindSlots()
+    if InCombatLockdown() or not rows then return end
+    local used = {}
+    for i = 1, MAXROWS do
+        local r = rows[i]
+        if r.token and plates[r.token] and not used[r.token] then
+            used[r.token] = true
+        else
+            r.token = nil
+        end
+    end
+    local n = 0
+    for i = 1, MAXROWS do
+        local r = rows[i]
+        if not r.token then
+            while n < 40 do
+                n = n + 1
+                local token = "nameplate" .. n
+                if plates[token] and not used[token] then
+                    used[token] = true
+                    r.token = token
+                    break
+                end
+            end
+        end
+        local want = r.token
+        if r.bound ~= want then
+            r.btn:SetAttribute("type1", want and "target" or nil)
+            r.btn:SetAttribute("unit", want)
+            r.bound = want
+        end
+    end
+end
+
 local function Refresh()
     if not frame or not frame:IsShown() then return end
-    frame.title:SetText(format("Combat targets (%d)", #list))
+    BindSlots()
+    -- Place each entry in the slot whose token resolves to it; the rest go to free slots.
+    local placed, pending = {}, {}
+    for _, e in ipairs(list) do
+        local put
+        for i = 1, MAXROWS do
+            if not placed[i] and rows[i].bound and PlateGuid(rows[i].bound) == e.guid then
+                placed[i] = e; put = true; break
+            end
+        end
+        if not put then pending[#pending + 1] = e end
+    end
+    local n = 0
     for i = 1, MAXROWS do
+        if not placed[i] and pending[n + 1] then n = n + 1; placed[i] = pending[n] end
+    end
+    wipe(list)
+    for i = 1, MAXROWS do list[i] = placed[i] end    for i = 1, MAXROWS do
         local e = list[i]
         local r = rows[i]
         if e then
@@ -59,14 +147,16 @@ local function Refresh()
         else
             r:Hide()
         end
+        r.cover:SetShown(not (e and r.bound and PlateGuid(r.bound) == e.guid))
     end
-    frame:SetHeight(36 + math.max(1, math.min(#list, MAXROWS)) * ROW)
+    frame:SetHeight(36 + MAXROWS * ROW)
     frame.empty:SetShown(#list == 0)
 end
 
 -- Rebuilds the list from the units that are engaged right now, so entries
 -- disappear as soon as a unit dies or drops out of combat.
 local function Scan()
+    ScanPlates()
     wipe(list)
     local seen = {}
     local function Add(unit)
@@ -76,7 +166,7 @@ local function Scan()
         if type(name) ~= "string" then return end
         seen[guid] = true
         list[#list + 1] = {
-            unit = unit, name = name,
+            unit = unit, name = name, guid = guid,
             mark = Safe(GetRaidTargetIndex(unit)), threat = Threat(unit),
         }
     end
@@ -96,11 +186,13 @@ local function Scan()
     if prefix then
         for i = 1, n do Add(prefix .. i .. "target") end
     end
+    if frame then frame.count = #list end
     Refresh()
 end
 
 function UIH.CombatTargetsClear()
     wipe(list)
+    if frame then frame.count = 0 end
     Refresh()
 end
 
@@ -155,8 +247,28 @@ local function Build()
         r.name:SetJustifyH("LEFT")
         r.threat = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.threat:SetPoint("RIGHT", -4, 0)
-        rows[i] = r
-    end
+        -- Secure overlay: created once (out of combat only), never shown/hidden.
+        local b = CreateFrame("Button", nil, f, "SecureActionButtonTemplate")
+        b:SetPoint("TOPLEFT", r, "TOPLEFT")
+        b:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT")
+        b:SetFrameLevel(f:GetFrameLevel() + 10)
+        b:EnableMouse(true)
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:RegisterForDrag("LeftButton")
+        b:SetScript("OnDragStart", function() f:StartMoving() end)
+        b:SetScript("OnDragStop", function() f:GetScript("OnDragStop")(f) end)
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints()
+        hl:SetColorTexture(1, 1, 1, 0.15)
+        r.btn = b
+        -- Unprotected click blocker, toggled freely in combat.
+        local c = CreateFrame("Frame", nil, f)
+        c:SetPoint("TOPLEFT", r, "TOPLEFT")
+        c:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT")
+        c:SetFrameLevel(f:GetFrameLevel() + 20)
+        c:EnableMouse(true)
+        r.cover = c
+        rows[i] = r    end
     return f
 end
 
@@ -164,7 +276,14 @@ function UIH.CombatTargetsShow(show)
     if not db then return end
     if show == nil then show = not db.shown end
     db.shown = show and true or false
-    frame = frame or Build()
+    if not frame then
+        if InCombatLockdown() then
+            pendingBuild = show
+            print("|cffffd100UIHelper:|r combat target list will open when combat ends")
+            return
+        end
+        frame = Build()
+    end
     frame:SetShown(db.shown)
     if db.shown then Scan() end
     local s = _G.UIHelperSettings
@@ -178,9 +297,12 @@ function UIH.CombatTargetsCommand(arg)
         UIH.CombatTargetsClear()
         print("|cffffd100UIHelper:|r combat target list cleared")
     elseif arg == "print" then
-        if #list == 0 then print("|cffffd100UIHelper:|r no combat targets") end
-        for i, e in ipairs(list) do
+        if not (frame and frame.count and frame.count > 0) then print("|cffffd100UIHelper:|r no combat targets") end
+        for i = 1, MAXROWS do
+            local e = list[i]
+            if e then
             print(format("  %d. %s%s", i, e.name, e.threat and format(" - threat %d%%", e.threat) or ""))
+            end
         end
     else
         UIH.CombatTargetsShow()
@@ -200,13 +322,19 @@ f:SetScript("OnEvent", function(self, event, arg1)
         for _, e in ipairs({
             "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
             "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED",
-            "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "UNIT_THREAT_LIST_UPDATE",
+            "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UNIT_THREAT_LIST_UPDATE",
             "UNIT_TARGET", "RAID_TARGET_UPDATE",
         }) do
             pcall(self.RegisterEvent, self, e)
         end
         if db.shown then UIH.CombatTargetsShow(true) end
+    elseif event == "NAME_PLATE_UNIT_ADDED" or event == "NAME_PLATE_UNIT_REMOVED" then
+        ScanPlates()
+        if event == "NAME_PLATE_UNIT_REMOVED" then plates[arg1] = nil end
+        BindSlots()
+        if event == "NAME_PLATE_UNIT_ADDED" then Scan() end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        if pendingBuild and db then pendingBuild = nil; UIH.CombatTargetsShow(true) end
         UIH.CombatTargetsClear()
     else
         Scan()
