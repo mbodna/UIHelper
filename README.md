@@ -7,7 +7,7 @@ World of Warcraft (WoW Forever / Classic-style client) UI quality-of-life addon.
 - Whisper ping sound (selectable sound list and volume)
 - Per-specialization equipment loadouts, equipped when you Activate a spec
 - Auction House tab manager (wraps extra tabs onto a second row)
-- Combat target list: movable window of every enemy engaged this combat (alive/dead, raid marks), cleared when the next combat starts
+- Combat target list: live, movable window of enemies currently engaged with you or your group, each with a health bar and your threat %; entries drop off as soon as they die or leave combat
 - Minimap button
 
 ## Install

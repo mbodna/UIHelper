@@ -1,79 +1,92 @@
--- Keeps a list of every enemy you (or your group) engaged this combat and shows
--- it in a small movable window. Built from unit scans (target, focus, mouseover,
+-- Shows a live list of the enemies currently engaged with you or your group, each
+-- with its health bar and your threat percentage, in a small movable window. Built from unit scans (target, focus, mouseover,
 -- nameplates, boss and group targets) rather than the combat log, because
 -- combat log and unit data can be secret values in combat.
 local ADDON, UIH = ...
 
 local db
-local entries, order = {}, {}
+local list = {}
 local frame, rows
-local MAXROWS = 12
-local ROW = 16
+local MAXROWS = 10
+local ROW = 20
 
 local function Safe(v)
     if issecretvalue and issecretvalue(v) then return nil end
     return v
 end
 
-local function Consider(unit)
+-- Returns the unit's GUID if it is a living hostile unit in combat, else nil.
+local function Engaged(unit)
     if not UnitExists(unit) then return end
     local ok, hostile = pcall(UnitCanAttack, "player", unit)
     if not ok or not Safe(hostile) then return end
     local ok2, fighting = pcall(UnitAffectingCombat, unit)
     if not ok2 or not Safe(fighting) then return end
-    local ok3, key = pcall(UnitGUID, unit)
-    key = ok3 and Safe(key) or nil
-    if type(key) ~= "string" then return end
-    local e = entries[key]
-    if not e then
-        local name = Safe(UnitName(unit))
-        if type(name) ~= "string" then return end
-        e = { name = name }
-        entries[key] = e
-        order[#order + 1] = key
-    end
-    e.dead = Safe(UnitIsDead(unit)) and true or false
-    e.mark = Safe(GetRaidTargetIndex(unit)) or e.mark
+    if Safe(UnitIsDead(unit)) then return end
+    local ok3, guid = pcall(UnitGUID, unit)
+    guid = ok3 and Safe(guid) or nil
+    if type(guid) == "string" then return guid end
+end
+
+local function Threat(unit)
+    local ok, _, _, pct = pcall(UnitDetailedThreatSituation, "player", unit)
+    if not ok then return end
+    return Safe(pct)
 end
 
 local function Refresh()
     if not frame or not frame:IsShown() then return end
-    local alive = 0
-    for _, key in ipairs(order) do
-        if not entries[key].dead then alive = alive + 1 end
-    end
-    frame.title:SetText(format("Combat targets (%d/%d)", alive, #order))
+    frame.title:SetText(format("Combat targets (%d)", #list))
     for i = 1, MAXROWS do
-        local key = order[i]
+        local e = list[i]
         local r = rows[i]
-        if key then
-            local e = entries[key]
-            local icon = e.mark and format("|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:14|t ", e.mark) or ""
-            if e.dead then
-                r:SetText("|cff808080" .. icon .. e.name .. " (dead)|r")
+        if e then
+            local icon = e.mark and format("|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:12|t", e.mark) or ""
+            r.name:SetText(icon .. e.name)
+            pcall(function()
+                r.bar:SetMinMaxValues(0, UnitHealthMax(e.unit))
+                r.bar:SetValue(UnitHealth(e.unit))
+            end)
+            if e.threat then
+                r.threat:SetText(format("%d%%", e.threat))
+                local t = min(e.threat, 100) / 100
+                r.threat:SetTextColor(t, 1 - t * 0.8, 0.1)
             else
-                r:SetText(icon .. e.name)
+                r.threat:SetText("--")
+                r.threat:SetTextColor(0.6, 0.6, 0.6)
             end
             r:Show()
         else
             r:Hide()
         end
     end
-    if #order > MAXROWS then
-        rows[MAXROWS]:SetText(format("|cffaaaaaa+%d more|r", #order - MAXROWS + 1))
-    end
-    frame:SetHeight(40 + math.max(1, math.min(#order, MAXROWS)) * ROW)
-    frame.empty:SetShown(#order == 0)
+    frame:SetHeight(36 + math.max(1, math.min(#list, MAXROWS)) * ROW)
+    frame.empty:SetShown(#list == 0)
 end
 
+-- Rebuilds the list from the units that are engaged right now, so entries
+-- disappear as soon as a unit dies or drops out of combat.
 local function Scan()
-    Consider("target")
-    Consider("focus")
-    Consider("mouseover")
-    Consider("targettarget")
-    Consider("pettarget")
-    for i = 1, 8 do Consider("boss" .. i) end
-    for i = 1, 40 do Consider("nameplate" .. i) end
+    wipe(list)
+    local seen = {}
+    local function Add(unit)
+        local guid = Engaged(unit)
+        if not guid or seen[guid] then return end
+        local name = Safe(UnitName(unit))
+        if type(name) ~= "string" then return end
+        seen[guid] = true
+        list[#list + 1] = {
+            unit = unit, name = name,
+            mark = Safe(GetRaidTargetIndex(unit)), threat = Threat(unit),
+        }
+    end
+    Add("target")
+    Add("focus")
+    Add("mouseover")
+    Add("targettarget")
+    Add("pettarget")
+    for i = 1, 8 do Add("boss" .. i) end
+    for i = 1, 40 do Add("nameplate" .. i) end
     local prefix, n
     if IsInRaid() then
         prefix, n = "raid", GetNumGroupMembers()
@@ -81,20 +94,19 @@ local function Scan()
         prefix, n = "party", GetNumSubgroupMembers()
     end
     if prefix then
-        for i = 1, n do Consider(prefix .. i .. "target") end
+        for i = 1, n do Add(prefix .. i .. "target") end
     end
     Refresh()
 end
 
 function UIH.CombatTargetsClear()
-    wipe(entries)
-    wipe(order)
+    wipe(list)
     Refresh()
 end
 
 local function Build()
     local f = CreateFrame("Frame", "UIHelperCombatTargets", UIParent, "BackdropTemplate")
-    f:SetSize(190, 60)
+    f:SetSize(230, 60)
     f:SetPoint(db.point or "RIGHT", UIParent, db.point or "RIGHT", db.x or -40, db.y or 0)
     f:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -124,10 +136,25 @@ local function Build()
     close:SetScript("OnClick", function() UIH.CombatTargetsShow(false) end)
     rows = {}
     for i = 1, MAXROWS do
-        local r = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        local r = CreateFrame("Frame", nil, f)
+        r:SetHeight(ROW - 2)
         r:SetPoint("TOPLEFT", 8, -26 - (i - 1) * ROW)
-        r:SetPoint("RIGHT", f, "RIGHT", -8, 0)
-        r:SetJustifyH("LEFT")
+        r:SetPoint("TOPRIGHT", -8, -26 - (i - 1) * ROW)
+        r.bar = CreateFrame("StatusBar", nil, r)
+        r.bar:SetAllPoints()
+        r.bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+        r.bar:SetStatusBarColor(0.75, 0.15, 0.15, 0.9)
+        r.bar:SetMinMaxValues(0, 1)
+        r.bar:SetValue(1)
+        local bg = r.bar:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0, 0, 0, 0.6)
+        r.name = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.name:SetPoint("LEFT", 4, 0)
+        r.name:SetPoint("RIGHT", -36, 0)
+        r.name:SetJustifyH("LEFT")
+        r.threat = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.threat:SetPoint("RIGHT", -4, 0)
         rows[i] = r
     end
     return f
@@ -151,11 +178,9 @@ function UIH.CombatTargetsCommand(arg)
         UIH.CombatTargetsClear()
         print("|cffffd100UIHelper:|r combat target list cleared")
     elseif arg == "print" then
-        if #order == 0 then
-            print("|cffffd100UIHelper:|r no combat targets")
-        end
-        for i, key in ipairs(order) do
-            print(format("  %d. %s%s", i, entries[key].name, entries[key].dead and " (dead)" or ""))
+        if #list == 0 then print("|cffffd100UIHelper:|r no combat targets") end
+        for i, e in ipairs(list) do
+            print(format("  %d. %s%s", i, e.name, e.threat and format(" - threat %d%%", e.threat) or ""))
         end
     else
         UIH.CombatTargetsShow()
@@ -173,23 +198,22 @@ f:SetScript("OnEvent", function(self, event, arg1)
         UIH.targetsDB = db
         self:UnregisterEvent("ADDON_LOADED")
         for _, e in ipairs({
-            "PLAYER_REGEN_DISABLED", "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED",
+            "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+            "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED",
             "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "UNIT_THREAT_LIST_UPDATE",
             "UNIT_TARGET", "RAID_TARGET_UPDATE",
         }) do
             pcall(self.RegisterEvent, self, e)
         end
         if db.shown then UIH.CombatTargetsShow(true) end
-    elseif event == "PLAYER_REGEN_DISABLED" then
-        -- New combat: start a fresh list (the old one stays visible until now).
+    elseif event == "PLAYER_REGEN_ENABLED" then
         UIH.CombatTargetsClear()
-        Scan()
-    elseif UnitAffectingCombat("player") then
+    else
         Scan()
     end
 end)
 
--- Catch targets we get no event for (e.g. units dying out of view).
-C_Timer.NewTicker(1, function()
-    if db and db.shown and UnitAffectingCombat("player") then Scan() end
+-- Poll so units dying or leaving combat drop off promptly and bars/threat stay fresh.
+C_Timer.NewTicker(0.5, function()
+    if db and db.shown then Scan() end
 end)
