@@ -288,6 +288,13 @@ local function Build()
     end)
     f.minimap = mm
 
+    y = y - 26
+    local ct = Check(f, "Show combat target list", 24, y)
+    ct:SetScript("OnClick", function(self)
+        UIH.CombatTargetsShow(self:GetChecked() and true or false)
+    end)
+    f.targets = ct
+
     y = y - 30
     Header(f, "Ping sound", 24, y)
     local sdd = MakeDropdown(f, 98, y + 4, 220,
@@ -339,6 +346,7 @@ local function Build()
         self.slider:SetValue(db.duration)
         self.ping:SetChecked(UIH.pingDB and UIH.pingDB.enabled)
         self.minimap:SetChecked(not UIHelperDB.minimap.hide)
+        self.targets:SetChecked(UIH.targetsDB and UIH.targetsDB.shown)
         self.soundName:SetText(UIH.pingSounds[UIH.pingDB.sound].name)
         self.volume:SetValue(UIH.pingDB.volume)
     end)
