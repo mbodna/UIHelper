@@ -2,13 +2,23 @@
 -- with its health bar and your threat percentage, in a small movable window. Built from unit scans (target, focus, mouseover,
 -- nameplates, boss and group targets) rather than the combat log, because
 -- combat log and unit data can be secret values in combat.
+-- Clicking a row targets it. Each unit token gets its own pre-built secure button
+-- (type=target, unit=<token>) whose attributes are set once out of combat; the
+-- unprotected row frame it is parented to is what moves and shows/hides in combat.
 local ADDON, UIH = ...
 
 local db
 local list = {}
-local frame, rows
+local frame, rows, slots
+local pendingBuild
 local MAXROWS = 10
 local ROW = 20
+
+local TOKENS = { "target", "focus", "targettarget", "pettarget" }
+for i = 1, 8 do TOKENS[#TOKENS + 1] = "boss" .. i end
+for i = 1, 40 do TOKENS[#TOKENS + 1] = "nameplate" .. i end
+for i = 1, 4 do TOKENS[#TOKENS + 1] = "party" .. i .. "target" end
+for i = 1, 40 do TOKENS[#TOKENS + 1] = "raid" .. i .. "target" end
 
 local function Safe(v)
     if issecretvalue and issecretvalue(v) then return nil end
@@ -37,33 +47,32 @@ end
 local function Refresh()
     if not frame or not frame:IsShown() then return end
     frame.title:SetText(format("Combat targets (%d)", #list))
-    for i = 1, MAXROWS do
+    for _, r in pairs(slots) do r:Hide() end
+    for i = 1, min(#list, MAXROWS) do
         local e = list[i]
-        local r = rows[i]
-        if e then
-            local icon = e.mark and format("|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:12|t", e.mark) or ""
-            r.name:SetText(icon .. e.name)
-            pcall(function()
-                r.bar:SetMinMaxValues(0, UnitHealthMax(e.unit))
-                r.bar:SetValue(UnitHealth(e.unit))
-            end)
-            if e.threat then
-                r.threat:SetText(format("%d%%", e.threat))
-                local t = min(e.threat, 100) / 100
-                r.threat:SetTextColor(t, 1 - t * 0.8, 0.1)
-            else
-                r.threat:SetText("--")
-                r.threat:SetTextColor(0.6, 0.6, 0.6)
-            end
-            r:Show()
+        local r = slots[e.unit]
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -26 - (i - 1) * ROW)
+        r:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -26 - (i - 1) * ROW)
+        local icon = e.mark and format("|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_%d:12|t", e.mark) or ""
+        r.name:SetText(icon .. e.name)
+        pcall(function()
+            r.bar:SetMinMaxValues(0, UnitHealthMax(e.unit))
+            r.bar:SetValue(UnitHealth(e.unit))
+        end)
+        if e.threat then
+            r.threat:SetText(format("%d%%", e.threat))
+            local t = min(e.threat, 100) / 100
+            r.threat:SetTextColor(t, 1 - t * 0.8, 0.1)
         else
-            r:Hide()
+            r.threat:SetText("--")
+            r.threat:SetTextColor(0.6, 0.6, 0.6)
         end
+        r:Show()
     end
     frame:SetHeight(36 + math.max(1, math.min(#list, MAXROWS)) * ROW)
     frame.empty:SetShown(#list == 0)
 end
-
 -- Rebuilds the list from the units that are engaged right now, so entries
 -- disappear as soon as a unit dies or drops out of combat.
 local function Scan()
@@ -80,22 +89,7 @@ local function Scan()
             mark = Safe(GetRaidTargetIndex(unit)), threat = Threat(unit),
         }
     end
-    Add("target")
-    Add("focus")
-    Add("mouseover")
-    Add("targettarget")
-    Add("pettarget")
-    for i = 1, 8 do Add("boss" .. i) end
-    for i = 1, 40 do Add("nameplate" .. i) end
-    local prefix, n
-    if IsInRaid() then
-        prefix, n = "raid", GetNumGroupMembers()
-    elseif IsInGroup() then
-        prefix, n = "party", GetNumSubgroupMembers()
-    end
-    if prefix then
-        for i = 1, n do Add(prefix .. i .. "target") end
-    end
+    for _, token in ipairs(TOKENS) do Add(token) end
     Refresh()
 end
 
@@ -134,12 +128,13 @@ local function Build()
     close:SetSize(20, 20)
     close:SetPoint("TOPRIGHT", 2, 2)
     close:SetScript("OnClick", function() UIH.CombatTargetsShow(false) end)
-    rows = {}
-    for i = 1, MAXROWS do
+    slots = {}
+    for _, token in ipairs(TOKENS) do
         local r = CreateFrame("Frame", nil, f)
         r:SetHeight(ROW - 2)
-        r:SetPoint("TOPLEFT", 8, -26 - (i - 1) * ROW)
-        r:SetPoint("TOPRIGHT", -8, -26 - (i - 1) * ROW)
+        r:SetPoint("TOPLEFT", 8, -26)
+        r:SetPoint("TOPRIGHT", -8, -26)
+        r:Hide()
         r.bar = CreateFrame("StatusBar", nil, r)
         r.bar:SetAllPoints()
         r.bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
@@ -155,16 +150,26 @@ local function Build()
         r.name:SetJustifyH("LEFT")
         r.threat = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.threat:SetPoint("RIGHT", -4, 0)
-        rows[i] = r
-    end
-    return f
+        r.click = CreateFrame("Button", nil, r, "SecureActionButtonTemplate")
+        r.click:SetAllPoints()
+        r.click:RegisterForClicks("AnyUp")
+        r.click:SetAttribute("type1", "target")
+        r.click:SetAttribute("unit", token)
+        r.click:SetHighlightTexture("Interface\\Buttons\\WHITE8X8")
+        r.click:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.15)
+        slots[token] = r
+    end    return f
 end
 
 function UIH.CombatTargetsShow(show)
     if not db then return end
     if show == nil then show = not db.shown end
     db.shown = show and true or false
-    frame = frame or Build()
+    if not frame then
+        -- secure buttons can only be created and configured out of combat
+        if InCombatLockdown() then pendingBuild = true return end
+        frame = Build()
+    end
     frame:SetShown(db.shown)
     if db.shown then Scan() end
     local s = _G.UIHelperSettings
@@ -207,6 +212,10 @@ f:SetScript("OnEvent", function(self, event, arg1)
         end
         if db.shown then UIH.CombatTargetsShow(true) end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        if pendingBuild then
+            pendingBuild = nil
+            UIH.CombatTargetsShow(db.shown)
+        end
         UIH.CombatTargetsClear()
     else
         Scan()
