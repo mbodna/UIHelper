@@ -19,6 +19,5 @@ Copy this folder to `World of Warcraft\_forever_\Interface\AddOns\UIHelper` and 
 ### Combat target list limitations
 
 - Clicking uses secure buttons bound to unit tokens (target, focus, nameplates, boss, group members' targets), so targeting works in combat. Enemies seen only via the mouseover token are not listed because they cannot be targeted by token.
-- Each visible nameplate's current target ("nameplateNtarget") is also scanned, so an enemy targeting another enemy is listed too.
 - Nameplate-based rows need the enemy's nameplate to be visible; an enemy whose nameplate disappears (out of range or camera) drops off the list.
 - If the list is first shown during combat, it appears when combat ends (secure frames cannot be created in combat).

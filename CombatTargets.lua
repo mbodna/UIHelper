@@ -17,7 +17,6 @@ local ROW = 20
 local TOKENS = { "target", "focus", "targettarget", "pettarget" }
 for i = 1, 8 do TOKENS[#TOKENS + 1] = "boss" .. i end
 for i = 1, 40 do TOKENS[#TOKENS + 1] = "nameplate" .. i end
-for i = 1, 40 do TOKENS[#TOKENS + 1] = "nameplate" .. i .. "target" end
 for i = 1, 4 do TOKENS[#TOKENS + 1] = "party" .. i .. "target" end
 for i = 1, 40 do TOKENS[#TOKENS + 1] = "raid" .. i .. "target" end
 
